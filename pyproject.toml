@@ -1,0 +1,16 @@
+[project]
+name = "comfyui-minimaxh3-opt"
+version = "1.0.0"
+description = "Sol-VAE streaming export and low-VRAM optimization nodes for MiniMax-H3 in ComfyUI"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "jiechengmingrin-droid" }]
+dependencies = ["psutil", "imageio-ffmpeg"]
+
+[project.urls]
+Repository = "https://github.com/jiechengmingrin-droid/ComfyUI-MiniMaxH3-Opt"
+
+[tool.comfy]
+PublisherId = "jiechengmingrin-droid"
+DisplayName = "ComfyUI MiniMax-H3 Opt"
+requires-comfyui = ">=0.48.0"
