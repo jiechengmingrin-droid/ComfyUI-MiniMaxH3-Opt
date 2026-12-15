@@ -2,6 +2,12 @@
 
 [English](README.md) · [简体中文](README_ZH.md)
 
+[![Release](https://img.shields.io/badge/release-v1.0.0-176b53)](https://github.com/jiechengmingrin-droid/ComfyUI-MiniMaxH3-Opt/releases/tag/v1.0.0) [![MIT](https://img.shields.io/badge/license-MIT-3158a6)](LICENSE) [![ComfyUI](https://img.shields.io/badge/ComfyUI-%3E%3D0.48.0-383a49)](#安装)
+
+[下载 ZIP](https://github.com/jiechengmingrin-droid/ComfyUI-MiniMaxH3-Opt/archive/refs/tags/v1.0.0.zip) · [更新日志](CHANGELOG.md) · [提交实测](https://github.com/jiechengmingrin-droid/ComfyUI-MiniMaxH3-Opt/issues/new?template=benchmark.md)
+
+这个项目始于一台只有 8GB 显存和 24GB 内存的 RTX 4060 笔记本。希望更多创作者用手边的显卡就能尝试 AI 视频生成。
+
 面向 **8–16 GB 显存**运行 33B MiniMax-H3 时的显存与内存压力，提供可独立使用的采样、缓存和导出节点。如果已有能出潜变量的工作流，先试直出节点即可。
 
 **RTX 4060 Laptop，15 秒，1280×704** · 导出耗时从 **80.96 秒降至 71.08 秒**，临时 FP32 视频写盘从 **3,733 MiB 降至零**。该组实测中，成片解码后与基线逐像素一致。
@@ -24,6 +30,17 @@ python -m pip install -r custom_nodes/ComfyUI-MiniMaxH3-Opt/requirements.txt
 3. 先排队生成短片。开启 `save_output` 后在 `output/H3_Stream` 查看。分享视频时保持 `save_metadata` 关闭，开启后可能把提示词和工作流嵌入 MP4。
 
 Sol-VAE 逐块解码，在 GPU 将 FP32 转成 uint8 RGB24，通过有界队列送入单个 FFmpeg 进程。像素传输量降至四分之一，解码与编码可以并行。音频和封装仍可能使用临时文件。其他 VAE 可能回退到完整解码。
+
+## 流式直出原理
+
+```mermaid
+flowchart TB
+  A["音视频潜变量"] --> B["VAE 解码"] --> C["整段 FP32 视频落盘"] --> D["视频编码"] --> E["混合音频"] --> F["写入元数据"]
+  A --> G["Sol-VAE 分块解码"] --> H["跳过待裁帧"] --> I["GPU RGB24"] --> J["有界队列"] --> K["FFmpeg MP4"]
+  L["可选音频和元数据"] --> K
+```
+
+第一条路径是实测中的整段 FP32 落盘方案。第二条路径将解码、裁帧和编码串起来，编码上一块时可同时解码下一块。每个像素由 FP32 RGB 的 12 字节降至 RGB24 的 3 字节，**原始像素数据量减少 75%**。成片大小和总内存占用不会按这个比例下降。
 
 ## 节点连线
 
@@ -56,6 +73,19 @@ Sol-VAE 逐块解码，在 GPU 将 FP32 转成 uint8 RGB24，通过有界队列�
 
 **零损指相对测试基线的像素一致性。** GPU 转换与 CPU RGB24 字节一致。340 帧和 68 帧两组成片用 libx264 编码后，解码像素均与 VideoCombineV2 一致（最大绝对差 0）。CRF 19 本身仍是有损编码。NVENC 相对 libx264 的 PSNR 为 37.12 dB。15 秒组显存峰值增加 56 MiB，裁剪至 68 帧的组减少 775 MiB。破折号表示未记录或不适用。
 
+### 更多开发阶段实测
+
+| 测试项 | 基线 → 优化后 | 范围 |
+|---|---:|---|
+| LoRA · 208 个补丁 · Dense | 3.36 → 2.37 s | 单层 |
+| LoRA · SOL | 1.86× 冷态 / 1.70× 热态 | 输出与 K/V 逐字节一致 |
+| 6 s · 0.5 MP · 1.5× 竖屏 · 无 LoRA | 526.186 → 495.535 s | 全流程，对比历史基线 |
+| Sol FP16 → INT8 ConvRot · 冷加载 | 4.20 → 0.64 s | 仅加载 |
+| 4.5 s · 1600×896 · FP16 → INT8 | 34.97 → 14.91 s | 解码直出, 2.35× |
+| 15 s · 1280×704 · FP16 → INT8 | 66.05 → 32.80 s | 解码直出, 2.01× |
+
+6 秒任务峰值显存为 7,964 MiB。INT8 与 FP16 使用相同潜变量，画质存在轻微差异（PSNR 36.64–36.90 dB、SSIM 0.9627–0.9661、MAE 2.47–2.58/255）。画质对照建议保留 FP16。不同阶段的加速倍数不能直接相乘。
+
 ## NVIDIA 参数起点
 
 RTX 30 / 40 / 50 系列在 CUDA 计算能力 ≥ 8.0 时可尝试加速。融合路径需通过每张卡的一次性小张量自检，失败后使用原生运算。这里仅有 RTX 4060 Laptop 的实测。仍需匹配驱动、内核、模型和内存容量。
@@ -67,6 +97,37 @@ RTX 30 / 40 / 50 系列在 CUDA 计算能力 ≥ 8.0 时可尝试加速。融合
 | 24 GB 以上 | 先关闭分头，长片再试 4/2 组、QKV 4096。仍可能需要卸载。 |
 
 画质对照建议先关闭稀疏注意力。启用后从 `tau=1.35`、`extra_tokens=64` 开始，每次只改一项。内存吃紧时减少帧数或分辨率，并检查可用内存与临时空间。任何配置都不能保证完全避免内存不足。
+
+### 硬件验证情况
+
+| 显卡示例 | 显存 | 验证情况 |
+|---|---:|---|
+| RTX 3060 | 12 GB | 待社区验证 |
+| RTX 4060 Laptop | 8 GB | 开发阶段实测见上表 |
+| RTX 4070 | 12 GB | 待社区验证 |
+| RTX 4090 | 24 GB | 待社区验证 |
+| RTX 5060 Ti | 16 GB | 待社区验证 |
+| RTX 5090 | 32 GB | 待社区验证 |
+
+表中为示例配置。通用发布版已通过语法和模拟接口检查，完整推理仍待验证。
+
+## 常见问题
+
+**节点报红或找不到？** 查看 ComfyUI 控制台第一条导入错误，确认依赖安装在运行 ComfyUI 的 Python 中，排除重复注册后重启。
+
+**显存不足？** 先减少帧数或降低分辨率。解码时尝试 VAE 限峰，采样时启用长序列分头，同时检查系统内存和临时目录剩余空间。
+
+**找不到编码器？** 确认安装了 imageio-ffmpeg，先试 libx264。可用 `VHS_FORCE_FFMPEG_PATH` 指定自备的 FFmpeg 可执行文件。
+
+**速度没有提升？** 使用相同潜变量、裁剪参数和编码设置对比热态导出。直出优化主要影响导出阶段，原生回退或 CPU 编码瓶颈都可能限制收益。
+
+**可以分享成片吗？** 保持元数据关闭并在分享前检查文件。请勿在反馈中附带私人工作流、提示词、缓存或模型权重。
+
+## 后续计划
+
+- 通过[测试反馈模板](https://github.com/jiechengmingrin-droid/ComfyUI-MiniMaxH3-Opt/issues/new?template=benchmark.md)收集 RTX 30、40、50 系列同条件数据。
+- 在不同 ComfyUI 版本验证全新安装和完整推理。
+- 补充可重复执行的裁帧、音画同步和像素一致性测试。
 
 ## 致谢与许可
 

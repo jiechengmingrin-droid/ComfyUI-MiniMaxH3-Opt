@@ -2,6 +2,12 @@
 
 [English](README.md) · [简体中文](README_ZH.md)
 
+[![Release](https://img.shields.io/badge/release-v1.0.0-176b53)](https://github.com/jiechengmingrin-droid/ComfyUI-MiniMaxH3-Opt/releases/tag/v1.0.0) [![MIT](https://img.shields.io/badge/license-MIT-3158a6)](LICENSE) [![ComfyUI](https://img.shields.io/badge/ComfyUI-%3E%3D0.48.0-383a49)](#installation)
+
+[Download ZIP](https://github.com/jiechengmingrin-droid/ComfyUI-MiniMaxH3-Opt/archive/refs/tags/v1.0.0.zip) · [Changelog](CHANGELOG.md) · [Share a benchmark](https://github.com/jiechengmingrin-droid/ComfyUI-MiniMaxH3-Opt/issues/new?template=benchmark.md)
+
+This project started on an RTX 4060 laptop with 8 GB of VRAM and 24 GB of RAM. The aim is to help creators run video generation on the GPU they already own.
+
 Run 33B MiniMax-H3 with less pressure on **8–16 GB GPUs and host RAM**. Choose individual nodes for sampling, caching or export. Start with the exporter if your graph already generates usable latents.
 
 **15 s, 1280×704 on an RTX 4060 Laptop** · Export fell from **80.96 s to 71.08 s**. Temporary FP32 video writes fell from **3,733 MiB to zero**. The decoded output matched the baseline pixel for pixel in this test.
@@ -24,6 +30,17 @@ python -m pip install -r custom_nodes/ComfyUI-MiniMaxH3-Opt/requirements.txt
 3. Queue a short clip. With `save_output` enabled look under `output/H3_Stream`. Keep `save_metadata` off when sharing. Enabling it can embed prompts and workflows in the MP4.
 
 Sol-VAE sends decoded blocks through GPU FP32 → uint8 RGB24 conversion and a bounded queue to one FFmpeg process. This reduces pixel transfer size by 4× and overlaps decoding with encoding. Audio and container data can still use temporary storage. Other VAEs may fall back to full decoding.
+
+## How streaming works
+
+```mermaid
+flowchart TB
+  A["AV latent"] --> B["VAE decode"] --> C["Full FP32 video on disk"] --> D["Encode video"] --> E["Mux audio"] --> F["Write metadata"]
+  A --> G["Sol-VAE block decode"] --> H["Skip trimmed frames"] --> I["GPU RGB24"] --> J["Bounded queue"] --> K["FFmpeg MP4"]
+  L["Optional audio and metadata"] --> K
+```
+
+The upper path represents the measured disk-backed baseline. The streaming path can encode one block while decoding the next. RGB24 needs 3 bytes per pixel instead of 12 for FP32 RGB, a **75% reduction in raw pixel bytes**. This ratio does not predict the MP4 size or total memory savings.
 
 ## Node wiring
 
@@ -56,6 +73,19 @@ Leave `cache_dir` empty for `temp/h3-cond-cache` or select a trusted local direc
 
 **Lossless relative to the tested baseline.** GPU conversion matched the CPU RGB24 bytes. Decoded libx264 video matched VideoCombineV2 at both 340 and 68 frames (maximum absolute difference 0). CRF 19 itself is lossy. NVENC measured 37.12 dB PSNR against libx264. Peak VRAM increased by 56 MiB on the 15 s run. The trimmed 68-frame run saved 775 MiB. Dashes indicate missing or inapplicable data.
 
+### Additional development benchmarks
+
+| Test | Baseline → optimized | Scope |
+|---|---:|---|
+| LoRA · 208 patches · Dense | 3.36 → 2.37 s | Single layer |
+| LoRA · SOL | 1.86× cold / 1.70× warm | Output and K/V matched byte for byte |
+| 6 s · 0.5 MP · 1.5× portrait · no LoRA | 526.186 → 495.535 s | End to end, historical baseline |
+| Sol FP16 → INT8 ConvRot · cold load | 4.20 → 0.64 s | Load only |
+| 4.5 s · 1600×896 · FP16 → INT8 | 34.97 → 14.91 s | Decode and export, 2.35× |
+| 15 s · 1280×704 · FP16 → INT8 | 66.05 → 32.80 s | Decode and export, 2.01× |
+
+The 6 s run peaked at 7,964 MiB VRAM. The INT8 comparisons used the same latents as FP16. Quality changed slightly (PSNR 36.64–36.90 dB, SSIM 0.9627–0.9661, MAE 2.47–2.58/255). Keep FP16 for comparisons. These isolated speedups cannot be multiplied together.
+
 ## NVIDIA starting points
 
 RTX 30 / 40 / 50 series can attempt accelerated paths at CUDA compute capability ≥ 8.0. Per-device tiny-tensor checks gate the fused paths. Failed checks leave native operations in use. Only the RTX 4060 Laptop has measurements here. Driver, kernel, model and memory compatibility still matter.
@@ -67,6 +97,37 @@ RTX 30 / 40 / 50 series can attempt accelerated paths at CUDA compute capability
 | 24 GB+ | Start with chunking off. Try 4/2 and QKV 4096 for long clips. Offload may still be needed. |
 
 For a quality comparison, leave sparse attention off first. If enabled, start at `tau=1.35`, `extra_tokens=64`. Change one option at a time. If memory runs low, reduce frames or resolution and check free RAM and temp space. No configuration guarantees freedom from OOM.
+
+### Hardware coverage
+
+| Example GPU | VRAM | Evidence |
+|---|---:|---|
+| RTX 3060 | 12 GB | Community testing welcome |
+| RTX 4060 Laptop | 8 GB | Development benchmarks above |
+| RTX 4070 | 12 GB | Community testing welcome |
+| RTX 4090 | 24 GB | Community testing welcome |
+| RTX 5060 Ti | 16 GB | Community testing welcome |
+| RTX 5090 | 32 GB | Community testing welcome |
+
+These are example configurations. The portable package has passed syntax and simulated interface checks. Full inference on this release remains to be verified.
+
+## FAQ
+
+**Missing nodes?** Check the first import error in the ComfyUI console. Install dependencies with the same interpreter that runs ComfyUI. Remove duplicate node registrations before restarting.
+
+**Out of memory?** Reduce frame count or resolution first. Try the VAE limiter during decode and head chunking during sampling. Check host RAM and free temp space as well.
+
+**Encoder unavailable?** Check that imageio-ffmpeg is installed. Try libx264 first. A custom FFmpeg executable can be selected with `VHS_FORCE_FFMPEG_PATH`.
+
+**No speedup?** Compare warm exports from identical latents, with matching trim and encoder settings. Streaming affects export time. A native fallback or CPU encoding bottleneck can limit gains.
+
+**Can I share outputs?** Keep metadata off and inspect files before posting. Never attach private workflows, prompts, caches or model weights to issues.
+
+## Roadmap
+
+- Collect comparable RTX 30, 40 and 50 series results with the [benchmark template](https://github.com/jiechengmingrin-droid/ComfyUI-MiniMaxH3-Opt/issues/new?template=benchmark.md).
+- Validate clean installs and full inference across ComfyUI versions.
+- Add repeatable tests for frame trimming, audio sync and pixel parity.
 
 ## Credits and license
 
