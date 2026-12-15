@@ -8,9 +8,18 @@
 
 This project started on an RTX 4060 laptop with 8 GB of VRAM and 24 GB of RAM. The aim is to help creators run video generation on the GPU they already own.
 
-Run 33B MiniMax-H3 with less pressure on **8–16 GB GPUs and host RAM**. Choose individual nodes for sampling, caching or export. Start with the exporter if your graph already generates usable latents.
+**A performance toolkit for MiniMax-H3 33B in ComfyUI on NVIDIA RTX GPUs.** Choose nodes for first-pass sampling, second-pass refinement, conditioning caches, VAE decoding and export.
 
-**15 s, 1280×704 on an RTX 4060 Laptop** · Export fell from **80.96 s to 71.08 s**. Temporary FP32 video writes fell from **3,733 MiB to zero**. The decoded output matched the baseline pixel for pixel in this test.
+On smaller GPUs, start by reducing sampling and decode memory peaks. With more VRAM, try caching and streaming export first to reduce repeated work and disk traffic. Chunking may help at high resolutions or on long clips, but adds overhead. Speedups on higher-memory GPUs remain unverified.
+
+**Where do the two sampling nodes go?**
+
+- **First pass** · Connect `H3UnifiedPass1` to the first guider’s MODEL input to time initial sampling.
+- **Second pass** · Connect `H3UnifiedPass2` to the second guider’s MODEL input for separate refinement timing and scheduling. Skip this node in a single-pass graph.
+
+**RTX 4060 Laptop 8 GB development run** · For one 6 s clip, the **first pass took 146.881 s**, the **second pass took 297.456 s**, and the **whole job took 495.535 s**, including both passes and other processing.
+
+In a separate 15 s clip test, the **four-step second pass alone** fell from 1,501.1 s to 1,178.0 s (21.52% less time). No first-pass or end-to-end timing was reported for that test.
 
 ## Installation
 
@@ -62,14 +71,29 @@ Leave `cache_dir` empty for `temp/h3-cond-cache` or select a trusted local direc
 
 8 GiB VRAM, 24 GiB RAM, ComfyUI 0.48.0. Historical development measurements from December 2026. Export rows are warm runs on existing latents. Sampling rows measure separate workloads. These figures predate the portable release.
 
+### First pass, second pass and whole job
+
+Clip duration is playback length. A dash means the timing was unavailable. The 6 s test used a 0.5 MP portrait clip, 1.5× upscale and no LoRA.
+
+| Clip and workload | First pass (s) | Second pass (s) | Other work (s) | Whole job (s) |
+|---|---:|---:|---:|---:|
+| 6 s · 0.5 MP · historical baseline | — | — | — | 526.186 |
+| 6 s · 0.5 MP · optimized | **146.881** | **297.456** | 51.198 | **495.535** |
+| 15 s · 0.7 MP · 183k rows · four-step refinement baseline | — | 1,501.1 | — | — |
+| 15 s · 0.7 MP · 183k rows · four-step refinement optimized | — | **1,178.0** | — | — |
+
+The 6 s whole job took **5.83%** less time. Other work is the total minus both passes. The 15 s second pass took **21.52%** less time. A separate 15 s, 0.4 MP mixed workload fell from 1,002.9 s to 821.0 s. Its timing cannot be attributed to either pass individually.
+
+### Decode and export only
+
+These tests start from existing latents and exclude both sampling passes. For the 15 s libx264 test, temporary FP32 video writes fell from 3,733 MiB to zero.
+
 | Workload | Baseline → optimized | Time (s) | FP32 video writes (MiB) | Peak VRAM (MiB) |
 |---|---|---:|---:|---:|
 | 15 s · 1280×704 · 362 → 340 frames | VHS → libx264 CRF 19 | 80.96 → 71.08 | 3,733 → 0 | 5,666 → 5,722 |
 | 15 s · 1280×704 · 362 → 340 frames | VHS → H.264 NVENC CQ 19 | 80.96 → 69.39 | 3,733 → 0 | 5,666 → 5,722 |
 | 4.5 s · 1600×896 · 107 frames | VHS → libx264 | 35.56 → 31.87 | 1,756 → 0 | — |
 | 4.5 s · 1600×896 · 107 − 22 − 17 = 68 | VHS → libx264 | — → 31.26 | — | 5,796 → 5,021 |
-| 15 s · 0.7 MP · 183k | Second pass, 4 steps | 1,501.1 → 1,178.0 | — | — |
-| 15 s · 0.4 MP | Mixed workload | 1,002.9 → 821.0 | — | — |
 
 **Lossless relative to the tested baseline.** GPU conversion matched the CPU RGB24 bytes. Decoded libx264 video matched VideoCombineV2 at both 340 and 68 frames (maximum absolute difference 0). CRF 19 itself is lossy. NVENC measured 37.12 dB PSNR against libx264. Peak VRAM increased by 56 MiB on the 15 s run. The trimmed 68-frame run saved 775 MiB. Dashes indicate missing or inapplicable data.
 
@@ -79,7 +103,6 @@ Leave `cache_dir` empty for `temp/h3-cond-cache` or select a trusted local direc
 |---|---:|---|
 | LoRA · 208 patches · Dense | 3.36 → 2.37 s | Single layer |
 | LoRA · SOL | 1.86× cold / 1.70× warm | Output and K/V matched byte for byte |
-| 6 s · 0.5 MP · 1.5× portrait · no LoRA | 526.186 → 495.535 s | End to end, historical baseline |
 | Sol FP16 → INT8 ConvRot · cold load | 4.20 → 0.64 s | Load only |
 | 4.5 s · 1600×896 · FP16 → INT8 | 34.97 → 14.91 s | Decode and export, 2.35× |
 | 15 s · 1280×704 · FP16 → INT8 | 66.05 → 32.80 s | Decode and export, 2.01× |
